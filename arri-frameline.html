@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ARRI 画线框生成器</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 16px; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #16181d; color: #e6e6e6; padding-bottom: 80px;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { font-size: 12px; color: #888; margin-bottom: 14px; }
+  .card { background: #20242c; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; }
+  .row label { font-size: 13px; color: #b8bcc6; flex: 0 0 auto; }
+  select, input[type=text], input[type=number] {
+    background: #2b303a; color: #eee; border: 1px solid #3a404c; border-radius: 7px;
+    padding: 8px 10px; font-size: 14px; flex: 1; min-width: 0;
+  }
+  .fmt-block { border-top: 1px dashed #333a45; padding-top: 10px; margin-top: 10px; }
+  .fmt-head { font-size: 13px; font-weight: 600; color: #d0d4dc; display: flex; align-items: center; gap: 8px; }
+  .chk { width: 18px; height: 18px; }
+  .ratio-row { display: flex; gap: 8px; }
+  .seg { display: flex; gap: 4px; flex-wrap: wrap; }
+  .seg button {
+    background: #2b303a; color: #ccc; border: 1px solid #3a404c; border-radius: 7px;
+    padding: 8px 12px; font-size: 13px; cursor: pointer;
+  }
+  .seg button.on { background: #4a7dff; color: #fff; border-color: #4a7dff; }
+  .hint { font-size: 11px; color: #777; margin-top: 4px; }
+  .btn-gen {
+    position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px;
+    background: linear-gradient(180deg, rgba(22,24,29,0), #16181d 30%);
+  }
+  .btn-gen button {
+    width: 100%; padding: 15px; font-size: 16px; font-weight: 600; border: none; border-radius: 10px;
+    background: #4a7dff; color: #fff; cursor: pointer;
+  }
+  .btn-gen button:active { background: #3560d8; }
+  .preview { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #8fb3ff; background:#181b21; border-radius:6px; padding:8px; margin-top:8px; white-space: pre-wrap; word-break: break-all; }
+  .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background:#2ea44f; color:#fff; padding:10px 18px; border-radius:8px; font-size:13px; opacity:0; transition:opacity .3s; pointer-events:none; }
+  .toast.show { opacity:1; }
+</style>
+</head>
+<body>
+<h1>ARRI 画线框生成器</h1>
+<div class="sub">选机型 · 录制格式 · 画幅比 → 导出 .xml（拷 SD 卡 ARRI/FrameLines 导入机身）</div>
+
+<div class="card">
+  <div class="row">
+    <label>机型</label>
+    <select id="camera">
+      <option value="mini">ALEXA Mini</option>
+      <option value="minilf">ALEXA Mini LF</option>
+      <option value="a35">ALEXA 35</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>录制格式</label>
+    <select id="recfmt"></select>
+  </div>
+  <div class="row">
+    <label>镜头倍率</label>
+    <select id="squeeze">
+      <option value="1.0">1.0x（球面）</option>
+      <option value="1.3">1.3x</option>
+      <option value="2.0">2.0x（变形宽银幕）</option>
+    </select>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <label>边缘不透明度</label>
+    <div class="seg" id="opacitySeg">
+      <button data-v="0" class="on">0</button>
+      <button data-v="0.25">25%</button>
+      <button data-v="0.5">50%</button>
+      <button data-v="0.75">75%</button>
+      <button data-v="1">100%</button>
+    </div>
+  </div>
+  <div class="row">
+    <label>线宽(px)</label>
+    <input type="number" id="lineWidth" value="4" min="1" max="20" style="flex:0 0 90px">
+  </div>
+  <div class="row">
+    <label>中心标记</label>
+    <select id="centerMarker">
+      <option value="none">无</option>
+      <option value="cross">十字</option>
+      <option value="small dot">小圆点</option>
+    </select>
+  </div>
+</div>
+
+<div class="card">
+  <div class="fmt-head">画幅框（最多 3 个 A/B/C）</div>
+  <div id="formats"></div>
+</div>
+
+<div class="preview" id="preview">—</div>
+
+<div class="btn-gen">
+  <button id="genBtn">生成并下载 .xml</button>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// ============ 数据：机型 → 录制格式（clip 分辨率） ============
+// 注意：hres/vres 是「active sensor pixel」用于计算，cw/ch 是实际录制分辨率(归一化基准)
+const REC = {
+  mini: [
+    { id:'4K-UHD', label:'4K UHD (3840×2160)', cw:3840, ch:2160, hres:3200, vres:1800, sensor:'3K', fmt:'4K UHD' },
+    { id:'3.2K',   label:'3.2K 16:9 (3200×1800)', cw:3200, ch:1800, hres:3200, vres:1800, sensor:'3K', fmt:'3.2K 16:9' },
+    { id:'2.8K',   label:'2.8K 16:9 (2880×1620)', cw:2880, ch:1620, hres:2880, vres:1620, sensor:'2.8K', fmt:'2.8K 16:9' },
+    { id:'HD',     label:'HD 16:9 (1920×1080)',   cw:1920, ch:1080, hres:3200, vres:1800, sensor:'3K', fmt:'HD 16:9' },
+  ],
+  minilf: [
+    { id:'LF38K',  label:'3.8K LF 16:9 (3840×2160)', cw:3840, ch:2160, hres:3840, vres:2160, sensor:'4K', fmt:'3.8K LF 16:9' },
+    { id:'LF43K',  label:'4.3K LF 16:9 (4320×2430)', cw:4320, ch:2430, hres:4320, vres:2430, sensor:'4K', fmt:'4.3K LF 16:9' },
+    { id:'LF39K',  label:'3.9K LF (3840×2400)',      cw:3840, ch:2400, hres:3840, vres:2400, sensor:'4K', fmt:'3.9K LF' },
+    { id:'LFHD',   label:'3.8K LF 16:9 - HD (1920×1080)', cw:1920, ch:1080, hres:3840, vres:2160, sensor:'4K', fmt:'3.8K LF 16:9 - HD' },
+  ],
+  a35: [
+    { id:'A35-4K',    label:'4.6K 16:9 - 4K (4096×2304)',       cw:4096, ch:2304, hres:4608, vres:2592, sensor:'4.6K', fmt:'4.6K 16:9 - 4K (4096 x 2304)' },
+    { id:'A35-4K239', label:'4.6K 16:9 - 4K 2.39:1 (4096×1716)', cw:4096, ch:1716, hres:4608, vres:2592, sensor:'4.6K', fmt:'4.6K 16:9 - 4K 2.39:1 (4096 x 1716)' },
+    { id:'A35-3.8K',  label:'4.6K 16:9 - 3.8K (3840×2160)',      cw:3840, ch:2160, hres:4608, vres:2592, sensor:'4.6K', fmt:'4.6K 16:9 - 3.8K (3840 x 2160)' },
+    { id:'A35-3.2K',  label:'4.6K 16:9 - 3.2K (3200×1800)',      cw:3200, ch:1800, hres:4608, vres:2592, sensor:'4.6K', fmt:'4.6K 16:9 - 3.2K (3200 x 1800)' },
+    { id:'A35-HD',    label:'4.6K 16:9 - HD (1920×1080)',        cw:1920, ch:1080, hres:4608, vres:2592, sensor:'4.6K', fmt:'4.6K 16:9 - HD (1920 x 1080)' },
+    { id:'A35-OG',    label:'4.6K Open Gate (4608×3164)',         cw:4608, ch:3164, hres:4608, vres:3164, sensor:'4.6K', fmt:'4.6K Open Gate - 4.6K (4608 x 3164)' },
+    { id:'A35-239',   label:'4.6K 2.39:1 (4608×1926)',           cw:4608, ch:1926, hres:4608, vres:1926, sensor:'4.6K', fmt:'4.6K 2.39:1 - 4.6K (4608 x 1926)' },
+    { id:'A35-4K239b',label:'4.6K 2.39:1 - 4K (4096×1716)',      cw:4096, ch:1716, hres:4608, vres:1926, sensor:'4.6K', fmt:'4.6K 2.39:1 - 4K (4096 x 1716)' },
+    { id:'A35-43',    label:'4.6K 4:3 (4608×3456)',              cw:4608, ch:3456, hres:4608, vres:3456, sensor:'4.6K', fmt:'4.6K 4:3 - 4.6K (4608 x 3456)' },
+    { id:'A35-33K',   label:'3.3K 16:9 - 3.3K (3300×1856)',      cw:3300, ch:1856, hres:3300, vres:1856, sensor:'3.3K', fmt:'3.3K 16:9 - 3.3K (3300 x 1856)' },
+  ],
+};
+
+// 预设画幅比
+const RATIOS = [
+  { label:'2.39:1', v:2.3869463869, name:'2.39' },
+  { label:'2.35:1', v:2.35,         name:'2.35' },
+  { label:'1.85:1', v:1.85,         name:'1.85' },
+  { label:'1.78:1', v:1.7777777777777777, name:'1.78' },
+  { label:'1.43:1', v:1.4301675978, name:'1.43' },
+  { label:'1.33:1', v:1.3333333333, name:'1.33' },
+];
+
+// ============ 画幅框计算：复刻 ARRI 算法 ============
+// offset = round((总 - 框原始)/2); 框 = 总 - 2*offset; 归一化 = offset/总
+function computeFrame(W, H, ar) {
+  if (W / ar <= H) {
+    // 宽撑满，上下裁
+    const fhT = W / ar;
+    const off = Math.round((H - fhT) / 2);
+    const fh = H - 2 * off;
+    return { fw: W, fh, left: 0, top: off };
+  } else {
+    // 高撑满，左右裁
+    const fwT = H * ar;
+    const off = Math.round((W - fwT) / 2);
+    const fw = W - 2 * off;
+    return { fw, fh: H, left: off, top: 0 };
+  }
+}
+
+let fmtCount = 3;
+let fmtState = [
+  { on: true, ratio: 2.3869463869,  name: '2.39' },
+  { on: true, ratio: 1.4301675978,  name: '1.43' },
+  { on: true, ratio: 1.3333333333,  name: '1.33' },
+];
+
+const $ = s => document.querySelector(s);
+
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+// ---- 填充录制格式下拉 ----
+function fillRecFmt() {
+  const cam = $('#camera').value;
+  const sel = $('#recfmt');
+  sel.innerHTML = '';
+  REC[cam].forEach(r => {
+    const o = document.createElement('option');
+    o.value = r.id; o.textContent = r.label;
+    sel.appendChild(o);
+  });
+}
+
+// ---- 渲染画幅框编辑区 ----
+function renderFormats() {
+  const box = $('#formats');
+  box.innerHTML = '';
+  fmtState.forEach((f, i) => {
+    const letter = 'ABC'[i];
+    const div = document.createElement('div');
+    div.className = 'fmt-block';
+    // head
+    const head = document.createElement('div');
+    head.className = 'fmt-head';
+    head.innerHTML = `<input type="checkbox" class="chk" ${f.on?'checked':''} data-i="${i}" data-role="on"> 画幅框 ${letter}`;
+    div.appendChild(head);
+    // 比例选择
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    seg.style.marginTop = '8px';
+    RATIOS.forEach(r => {
+      const b = document.createElement('button');
+      b.textContent = r.label;
+      if (Math.abs(r.v - f.ratio) < 1e-9) b.className = 'on';
+      b.dataset.i = i; b.dataset.role = 'ratio'; b.dataset.v = r.v; b.dataset.name = r.name;
+      seg.appendChild(b);
+    });
+    div.appendChild(seg);
+    // 自定义
+    const cust = document.createElement('div');
+    cust.className = 'row';
+    cust.style.marginTop = '8px';
+    cust.innerHTML = `<label style="font-size:12px">自定义比例</label>
+      <input type="text" placeholder="如 1.66" data-i="${i}" data-role="custom" style="flex:0 0 100px" value="${RATIOS.some(r=>Math.abs(r.v-f.ratio)<1e-9)?'':f.ratio.toFixed(4)}">`;
+    div.appendChild(cust);
+    box.appendChild(div);
+  });
+}
+
+// ---- 事件 ----
+$('#camera').addEventListener('change', () => { fillRecFmt(); updatePreview(); });
+$('#recfmt').addEventListener('change', updatePreview);
+$('#squeeze').addEventListener('change', updatePreview);
+$('#lineWidth').addEventListener('input', updatePreview);
+$('#centerMarker').addEventListener('change', updatePreview);
+
+document.addEventListener('click', e => {
+  const t = e.target;
+  // 不透明度
+  if (t.parentElement && t.parentElement.id === 'opacitySeg') {
+    [...t.parentElement.children].forEach(b => b.classList.remove('on'));
+    t.classList.add('on');
+    updatePreview();
+  }
+  // 比例按钮
+  if (t.dataset && t.dataset.role === 'ratio') {
+    const i = +t.dataset.i;
+    fmtState[i].ratio = parseFloat(t.dataset.v);
+    fmtState[i].name = t.dataset.name;
+    renderFormats(); updatePreview();
+  }
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.role === 'custom') {
+    const i = +t.dataset.i;
+    const v = parseFloat(t.value);
+    if (!isNaN(v) && v > 0.5) { fmtState[i].ratio = v; fmtState[i].name = v.toFixed(2); updatePreview(); }
+  }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.role === 'on') {
+    fmtState[+t.dataset.i].on = t.checked; updatePreview();
+  }
+});
+
+function currentRec() {
+  const cam = $('#camera').value;
+  const id = $('#recfmt').value;
+  return REC[cam].find(r => r.id === id);
+}
+function currentOpacity() {
+  const b = $('#opacitySeg').querySelector('.on');
+  return b ? parseFloat(b.dataset.v) : 0;
+}
+
+// ---- 生成 XML ----
+function buildXML() {
+  const cam = $('#camera').value;
+  if (cam === 'a35') return buildXML21();
+  const rec = currentRec();
+  const squeeze = parseFloat($('#squeeze').value);
+  const opacity = currentOpacity();
+  const lw = parseInt($('#lineWidth').value) || 4;
+  const cm = $('#centerMarker').value;
+  const activeFrames = fmtState.map((f,i)=>({...f,letter:'ABC'[i]})).filter(f=>f.on);
+
+  if (activeFrames.length === 0) { alert('至少勾选一个画幅框'); return null; }
+
+  const W = rec.cw, H = rec.ch;
+  const pad0 = n => String(n).padStart(2,'0');
+  const dt = new Date();
+  const ts = `${dt.getFullYear()}-${pad0(dt.getMonth()+1)}-${pad0(dt.getDate())} ${pad0(dt.getHours())}:${pad0(dt.getMinutes())}:${pad0(dt.getSeconds())}(user time)`;
+
+  // 文件名
+  const camShort = cam === 'minilf' ? 'AMLF' : 'A-Mini';
+  const fmtPart = rec.fmt.replace(/\s+/g,'').replace(/[()（）]/g,'').replace(/[:×]/g,'x');
+  const letters = activeFrames.map(f=>f.letter).join('+');
+  const fname = `${camShort}_${fmtPart}_${squeeze.toFixed(1)}${letters}`;
+
+  // ---- 注释头 ----
+  const meta = cam === 'minilf' ? {
+    type: 'ALEXA Mini LF',
+    hres: rec.hres, vres: rec.vres,
+    sensorMmH: '31.68', sensorMmV: (rec.vres*17.82/2160).toFixed(2),
+    inchH:'1.25', inchV:'0.70',
+  } : {
+    type: 'ALEXA Mini',
+    hres: rec.hres, vres: rec.vres,
+    sensorMmH: '26.40', sensorMmV: (rec.vres*14.85/1800).toFixed(2),
+    inchH:'1.04', inchV:'0.58',
+  };
+
+  let out = '';
+  out += `<?xml version="1.0" encoding="UTF-8"?>\n\n`;
+  out += `<!-- Generated by ARRI-Frameline-Generator (web) -->\n`;
+  out += `<!-- creation time: ${ts} -->\n`;
+  out += `<!-- ++++++++++++++++++++++++++++++++++++ -->\n`;
+  out += `<!-- Format Information -->\n`;
+  out += `<!-- camera model:             ${meta.type} -->\n`;
+  out += `<!-- sensor mode:               -->\n`;
+  out += `<!-- lens squeeze factor:      ${squeeze.toFixed(1)}x -->\n`;
+  out += `<!-- recording codec:          Apple ProRes -->\n`;
+  out += `<!-- recording format:         ${rec.fmt} -->\n`;
+  out += `<!-- clip resolution h:        ${W} -->\n`;
+  out += `<!-- clip resolution v:        ${H} -->\n`;
+  out += `<!-- active sensor pixel h:    ${rec.hres} -->\n`;
+  out += `<!-- active sensor pixel v:    ${rec.vres} -->\n`;
+  out += `<!-- sensor active image area: ${meta.sensorMmH}mm x ${meta.sensorMmV}mm / ${meta.inchH}inch x ${meta.inchV}inch-->\n`;
+  out += `\n`;
+
+  // 每个格式的注释块
+  activeFrames.forEach((f, idx) => {
+    const fr = computeFrame(W, H, f.ratio);
+    out += `<!-- +++format${f.letter}+++ -->\n`;
+    out += `<!-- aspect ratio: ${f.ratio} -->\n`;
+    out += `<!-- style: Full Box -->\n`;
+    out += `<!-- styleLength: Regular -->\n`;
+    out += `<!-- shading: ${opacity.toFixed(2)} -->\n`;
+    out += `<!-- line width: ${lw} -->\n`;
+    out += `<!-- scaling: 100.00 -->\n`;
+    out += `<!-- format name: AspectRatio:${f.name}:1_Scal100 -->\n`;
+    out += `<!-- frame line width: ${fr.fw} px -->\n`;
+    out += `<!-- frame line height: ${fr.fh} px -->\n`;
+    out += `<!-- frame line offset left: ${fr.left} px -->\n`;
+    out += `<!-- frame line offset top: ${fr.top} px -->\n`;
+    if (idx === activeFrames.length-1) {
+      out += `<!-- +++center marker+++ -->\n`;
+      out += `<!-- center marker: ${cm} -->\n`;
+      out += `<!-- align to: A -->\n`;
+      out += `<!-- line width: ${lw} -->\n`;
+    }
+    out += `\n`;
+  });
+  out += `<!-- ++++++++++++++++++++++++++++++++++++  -->\n\n\n`;
+
+  // ---- framelines 主体 ----
+  out += `<framelines>\n`;
+  out += `\t<camera>\n`;
+  out += `\t\t<type>${meta.type}</type>\n`;
+  out += `\t\t<sensor>${rec.sensor}</sensor>\n`;
+  out += `\t\t<aspect>${(W/H).toFixed(2)}</aspect>\n`;
+  out += `\t\t<hres>${rec.hres}</hres>\n`;
+  out += `\t\t<vres>${rec.vres}</vres>\n`;
+  out += `\t</camera>\n`;
+  out += `\t<!-- surround view opacity -->\n`;
+  out += `\t<surround>\n\t\t<opacity>0</opacity>\n\t</surround>\n`;
+
+  activeFrames.forEach(f => {
+    const fr = computeFrame(W, H, f.ratio);
+    const topN = fr.top / H, leftN = fr.left / W;
+    const bottomN = (H - fr.top - fr.fh) / H;
+    const rightN = (W - fr.left - fr.fw) / W;
+    const topEdgeN = fr.top / H;
+    const bottomEdgeN = (fr.top + fr.fh) / H;
+    const op = opacity.toFixed(2);
+
+    const rectTpl = (top, bottom, left, right) =>
+`\t<rect>
+\t\t<top>${top}</top>
+\t\t<bottom>${bottom}</bottom>
+\t\t<left>${left}</left>
+\t\t<right>${right}</right>
+\t\t<border>
+\t\t\t<width>0</width>
+\t\t\t<color>black</color>
+\t\t</border>
+\t\t<fill>
+\t\t\t<color>black</color>
+\t\t\t<opacity>${op}</opacity>
+\t\t</fill>
+\t</rect>
+`;
+
+    out += `\t<!-- Shading format${f.letter} -->\n`;
+    // top dimming
+    out += `\t<!-- format${f.letter} top dimming -->\n`;
+    out += rectTpl(0, topEdgeN, 0, 0) ;
+    // bottom dimming
+    out += `\t<!-- format${f.letter} bottom dimming -->\n`;
+    out += rectTpl(topEdgeN, 0, 0, 0) ;
+    // left dimming
+    out += `\t<!-- format${f.letter} left dimming -->\n`;
+    out += rectTpl(topEdgeN, topEdgeN, 0, 1) ;
+    // right dimming
+    out += `\t<!-- format${f.letter} right dimming -->\n`;
+    out += rectTpl(topEdgeN, topEdgeN, 1, 0) ;
+
+    // 线
+    out += `\t<!-- Frame Line format${f.letter}-->\n`;
+    out += `\t<framelineName framelineRect="format${f.letter}">AspectRatio:${f.name}:1_Scal100</framelineName>\n`;
+    const lineTpl = attrs =>`\t\t<line framelineRect="format${f.letter}">
+${attrs}
+\t\t\t<width>${lw}</width>
+\t\t\t<color>user</color>
+\t\t</line>
+`;
+    out += `\t\t<!-- Top Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<left>0</left>\n\t\t\t<right>0</right>`);
+    out += `\t\t<!-- Bottom Line -->\n` + lineTpl(`\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<left>0</left>\n\t\t\t<right>0</right>`);
+    out += `\t\t<!-- Left Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<left>${leftN}</left>`);
+    out += `\t\t<!-- Right Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<right>${rightN}</right>`);
+  });
+
+  // 中心标记
+  if (cm !== 'none') {
+    if (cm === 'cross') {
+      out += `\t<!-- Center Marker -->\n`;
+      out += `\t<centerMarker>\n\t\t<left>0.5</left>\n\t\t<top>0.5</top>\n\t\t<width>${lw}</width>\n\t</centerMarker>\n`;
+    } else {
+      out += `\t<!-- SmallDot -->\n`;
+      out += `\t<rect>\n\t\t<top>0.4962962962962963</top>\n\t\t<bottom>0.4962962962962963</bottom>\n\t\t<left>0.4979166666666667</left>\n\t\t<right>0.4979166666666667</right>\n\t\t<border>\n\t\t\t<width>0</width>\n\t\t\t<color>user</color>\n\t\t</border>\n\t\t<fill>\n\t\t\t<color>user</color>\n\t\t\t<opacity>0.00</opacity>\n\t\t</fill>\n\t</rect>\n`;
+    }
+  }
+
+  out += `</framelines>\n`;
+  return { xml: out, fname };
+}
+
+// ---- 生成 ALEXA 35 (framelines version 2.1) ----
+function buildXML21() {
+  const rec = currentRec();
+  const lw = parseInt($('#lineWidth').value) || 4;
+  const cm = $('#centerMarker').value;
+  const activeFrames = fmtState.map((f,i)=>({...f,letter:'ABC'[i]})).filter(f=>f.on);
+  if (activeFrames.length === 0) { alert('至少勾选一个画幅框'); return null; }
+  const W = rec.cw, H = rec.ch;
+  const fmtPart = rec.fmt.replace(/\s+/g,'').replace(/[()（）]/g,'').replace(/[:×]/g,'x');
+  const letters = activeFrames.map(f=>f.letter).join('+');
+  const fname = 'A35_' + fmtPart + '_1.0' + letters;
+  let out = '';
+  out += '<?xml version="1.0" encoding="UTF-8"?>\n\n';
+  out += '<!-- Generated by ARRI-Frameline-Generator (web, ALEXA35 2.1) -->\n';
+  out += '<!-- camera model: ALEXA 35 -->\n';
+  out += '<!-- recording format: ' + rec.fmt + ' -->\n';
+  out += '<!-- clip resolution: ' + W + ' x ' + H + ' -->\n\n';
+  out += '<framelines version=\'2.1\'>\n';
+  out += '\t<camera>\n\t\t<aspect>' + (W/H).toFixed(2) + '</aspect>\n\t</camera>\n';
+  activeFrames.forEach(f => {
+    const fr = computeFrame(W, H, f.ratio);
+    const L = fr.left/W, R = (W-fr.left-fr.fw)/W, T = fr.top/H, B = (H-fr.top-fr.fh)/H;
+    const ft = 'format' + f.letter;
+    out += '\t<!-- Frame Line ' + ft + '-->\n';
+    out += '\t<framelineName framelineRect="' + ft + '">AspectRatio:' + f.name + ':1_Scal100</framelineName>\n';
+    out += '\t\t<line framelineRect="' + ft + '">\n\t\t\t<top>' + T + '</top>\n\t\t\t<left>' + L + '</left>\n\t\t\t<right>' + R + '</right>\n\t\t\t<width>' + lw + '</width>\n\t\t</line>\n';
+    out += '\t\t<line framelineRect="' + ft + '">\n\t\t\t<bottom>' + B + '</bottom>\n\t\t\t<left>' + L + '</left>\n\t\t\t<right>' + R + '</right>\n\t\t\t<width>' + lw + '</width>\n\t\t</line>\n';
+    out += '\t\t<line framelineRect="' + ft + '">\n\t\t\t<top>' + T + '</top>\n\t\t\t<bottom>' + B + '</bottom>\n\t\t\t<left>' + L + '</left>\n\t\t\t<width>' + lw + '</width>\n\t\t</line>\n';
+    out += '\t\t<line framelineRect="' + ft + '">\n\t\t\t<top>' + T + '</top>\n\t\t\t<bottom>' + B + '</bottom>\n\t\t\t<right>' + R + '</right>\n\t\t\t<width>' + lw + '</width>\n\t\t</line>\n';
+  });
+  if (cm !== 'none') {
+    out += '\t<centerMarker>\n\t\t<left>0.5</left>\n\t\t<top>0.5</top>\n\t\t<width>' + lw + '</width>\n\t</centerMarker>\n';
+  }
+  out += '</framelines>\n';
+  return { xml: out, fname };
+}
+
+// ---- 预览 + 下载 ----
+function updatePreview() {
+  try {
+    const r = buildXML();
+    if (!r) { $('#preview').textContent = '—'; return; }
+    $('#preview').textContent = r.fname + '.xml\n' + r.xml.slice(r.xml.indexOf('<framelines>'), r.xml.indexOf('<framelines>')+320) + ' …';
+  } catch(e) { $('#preview').textContent = '错误: '+e.message; }
+}
+
+function download() {
+  const r = buildXML();
+  if (!r) return;
+  const blob = new Blob([r.xml], {type:'application/xml'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = r.fname + '.xml';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(a.href);
+  const t = $('#toast'); t.textContent = '已生成 ' + r.fname + '.xml'; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 2200);
+}
+
+$('#genBtn').addEventListener('click', download);
+
+// 初始化
+fillRecFmt();
+renderFormats();
+updatePreview();
+</script>
+</body>
+</html>
