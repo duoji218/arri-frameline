@@ -237,7 +237,7 @@ function renderFormats() {
     cust.className = 'row';
     cust.style.marginTop = '8px';
     cust.innerHTML = `<label style="font-size:12px">自定义比例</label>
-      <input type="text" placeholder="如 1.66" data-i="${i}" data-role="custom" style="flex:0 0 100px" value="${RATIOS.some(r=>Math.abs(r.v-f.ratio)<1e-9)?'':f.ratio.toFixed(4)}">`;
+      <input type="text" placeholder="1.66 或 9:16" data-i="${i}" data-role="custom" style="flex:0 0 100px" value="${RATIOS.some(r=>Math.abs(r.v-f.ratio)<1e-9)?'':f.ratio.toFixed(4)}">`;
     div.appendChild(cust);
     const styleRow = document.createElement('div');
     styleRow.className = 'row';
@@ -275,12 +275,22 @@ document.addEventListener('click', e => {
     renderFormats(); updatePreview();
   }
 });
+// 自定义比例解析：支持 '1.66' 或 '9:16' 或 '2.39:1'
+function parseCustomRatio(s) {
+  s = (s || '').trim();
+  if (s.includes(':')) {
+    const p = s.split(':').map(x => parseFloat(x));
+    if (p.length === 2 && p[0] > 0 && p[1] > 0) return p[0] / p[1];
+    return NaN;
+  }
+  return parseFloat(s);
+}
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset && t.dataset.role === 'custom') {
     const i = +t.dataset.i;
-    const v = parseFloat(t.value);
-    if (!isNaN(v) && v > 0.5) { fmtState[i].ratio = v; fmtState[i].name = v.toFixed(2); updatePreview(); }
+    const v = parseCustomRatio(t.value);
+    if (!isNaN(v) && v > 0.1) { fmtState[i].ratio = v; fmtState[i].name = v.toFixed(2); updatePreview(); }
   }
 });
 document.addEventListener('change', e => {
