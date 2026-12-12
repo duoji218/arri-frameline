@@ -176,9 +176,9 @@ function computeFrame(W, H, ar) {
 
 let fmtCount = 3;
 let fmtState = [
-  { on: true, ratio: 2.3869463869,  name: '2.39' },
-  { on: true, ratio: 1.4301675978,  name: '1.43' },
-  { on: true, ratio: 1.3333333333,  name: '1.33' },
+  { on: true, ratio: 2.3869463869,  name: '2.39', style: 'box' },
+  { on: true, ratio: 1.4301675978,  name: '1.43', style: 'box' },
+  { on: true, ratio: 1.3333333333,  name: '1.33', style: 'box' },
 ];
 
 const $ = s => document.querySelector(s);
@@ -237,6 +237,15 @@ function renderFormats() {
     cust.innerHTML = `<label style="font-size:12px">自定义比例</label>
       <input type="text" placeholder="如 1.66" data-i="${i}" data-role="custom" style="flex:0 0 100px" value="${RATIOS.some(r=>Math.abs(r.v-f.ratio)<1e-9)?'':f.ratio.toFixed(4)}">`;
     div.appendChild(cust);
+    const styleRow = document.createElement('div');
+    styleRow.className = 'row';
+    styleRow.style.marginTop = '6px';
+    styleRow.innerHTML = `<label style="font-size:12px">样式</label>
+      <select data-i="${i}" data-role="style" style="flex:0 0 140px">
+        <option value="box" ${f.style==='hash'?'':'selected'}>普通边框</option>
+        <option value="hash" ${f.style==='hash'?'selected':''}>哈希标记(竖屏)</option>
+      </select>`;
+    div.appendChild(styleRow);
     box.appendChild(div);
   });
 }
@@ -277,6 +286,9 @@ document.addEventListener('change', e => {
   if (t.dataset && t.dataset.role === 'on') {
     fmtState[+t.dataset.i].on = t.checked; updatePreview();
   }
+  if (t.dataset && t.dataset.role === 'style') {
+    fmtState[+t.dataset.i].style = t.value; renderFormats(); updatePreview();
+  }
 });
 
 function currentRec() {
@@ -287,6 +299,33 @@ function currentRec() {
 function currentOpacity() {
   const b = $('#opacitySeg').querySelector('.on');
   return b ? parseFloat(b.dataset.v) : 0;
+}
+
+// ---- Hash markers 样式(竖屏等特殊标记) ----
+function hashMarkers(W, H, fr, lw, fmtName) {
+  const x0 = fr.left, x1 = fr.left + fr.fw, y0 = fr.top, y1 = fr.top + fr.fh;
+  const hlen = Math.round(fr.fw * 0.1);
+  const vlen = Math.round(fr.fh * 0.1);
+  const off = 4 * lw;
+  const cx = (W/2 - off) / W;
+  const cy = (H/2 - off) / H;
+  const L = x0/W, R = (W-x1)/W, T = y0/H, B = (H-y1)/H;
+  const Lh = (x0+hlen)/W, Rh = (x1-hlen)/W;
+  const Tv = (y0+vlen)/H, Bv = (y1-vlen)/H;
+  const ln = (attrs) => `\t\t<line framelineRect="${fmtName}">\n${attrs}\n\t\t\t<width>${lw}</width>\n\t\t\t<color>user</color>\n\t\t</line>\n`;
+  let o = '';
+  o += '\t\t<!--Hash markers-->\n';
+  o += '\t\t<!-- Left top -->\n' + ln(`\t\t\t<left>${L}</left>\n\t\t\t<right>${1-Lh}</right>\n\t\t\t<top>${T}</top>`);
+  o += '\t\t<!-- Right top -->\n' + ln(`\t\t\t<left>${Rh}</left>\n\t\t\t<right>${R}</right>\n\t\t\t<top>${T}</top>`);
+  o += '\t\t<!-- Left bottom -->\n' + ln(`\t\t\t<left>${L}</left>\n\t\t\t<right>${1-Lh}</right>\n\t\t\t<bottom>${B}</bottom>`);
+  o += '\t\t<!-- Right bottom -->\n' + ln(`\t\t\t<left>${Rh}</left>\n\t\t\t<right>${R}</right>\n\t\t\t<bottom>${B}</bottom>`);
+  o += '\t\t<!--Hash markers-->\n';
+  o += '\t\t<!-- Top left -->\n' + ln(`\t\t\t<left>${L}</left>\n\t\t\t<top>${T}</top>\n\t\t\t<bottom>${1-Tv}</bottom>`);
+  o += '\t\t<!-- Top right -->\n' + ln(`\t\t\t<right>${R}</right>\n\t\t\t<top>${T}</top>\n\t\t\t<bottom>${1-Tv}</bottom>`);
+  o += '\t\t<!-- Bottom left -->\n' + ln(`\t\t\t<left>${L}</left>\n\t\t\t<bottom>${B}</bottom>\n\t\t\t<top>${Bv}</top>`);
+  o += '\t\t<!-- Bottom right -->\n' + ln(`\t\t\t<right>${R}</right>\n\t\t\t<bottom>${B}</bottom>\n\t\t\t<top>${Bv}</top>`);
+  o += '\t<!-- Dot -->\n' + ln(`\t\t\t<top>${cy}</top>\n\t\t\t<bottom>${cy}</bottom>\n\t\t\t<left>${cx}</left>\n\t\t\t<right>${cx}</right>`);
+  return o;
 }
 
 // ---- 生成 XML ----
@@ -425,16 +464,20 @@ function buildXML() {
     // 线
     out += `\t<!-- Frame Line format${f.letter}-->\n`;
     out += `\t<framelineName framelineRect="format${f.letter}">AspectRatio:${f.name}:1_Scal100</framelineName>\n`;
-    const lineTpl = attrs =>`\t\t<line framelineRect="format${f.letter}">
+    if (f.style === 'hash') {
+      out += hashMarkers(W, H, fr, lw, `format${f.letter}`);
+    } else {
+      const lineTpl = attrs =>`\t\t<line framelineRect="format${f.letter}">
 ${attrs}
 \t\t\t<width>${lw}</width>
 \t\t\t<color>user</color>
 \t\t</line>
 `;
-    out += `\t\t<!-- Top Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<left>0</left>\n\t\t\t<right>0</right>`);
-    out += `\t\t<!-- Bottom Line -->\n` + lineTpl(`\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<left>0</left>\n\t\t\t<right>0</right>`);
-    out += `\t\t<!-- Left Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<left>${leftN}</left>`);
-    out += `\t\t<!-- Right Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<right>${rightN}</right>`);
+      out += `\t\t<!-- Top Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<left>0</left>\n\t\t\t<right>0</right>`);
+      out += `\t\t<!-- Bottom Line -->\n` + lineTpl(`\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<left>0</left>\n\t\t\t<right>0</right>`);
+      out += `\t\t<!-- Left Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<left>${leftN}</left>`);
+      out += `\t\t<!-- Right Line -->\n` + lineTpl(`\t\t\t<top>${topEdgeN}</top>\n\t\t\t<bottom>${bottomN}</bottom>\n\t\t\t<right>${rightN}</right>`);
+    }
   });
 
   // 中心标记
